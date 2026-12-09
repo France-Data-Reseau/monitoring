@@ -1,0 +1,59 @@
+// Collecte des logs json-file de Docker sans monter /var/run/docker.sock.
+// Le répertoire de l'hôte est monté en lecture seule dans le conteneur Alloy.
+local.file_match "docker_json_logs" {
+  path_targets = [
+    {
+      "__path__" = "/var/lib/docker/containers/*/*-json.log",
+      "job"      = "docker",
+      "host"     = "docker-host",
+    },
+  ]
+}
+
+loki.source.file "docker_json_logs" {
+  targets    = local.file_match.docker_json_logs.targets
+  forward_to = [loki.process.docker_json_logs.receiver]
+}
+
+loki.process "docker_json_logs" {
+  // Projet et service Compose, présents dans « attrs » si l'option de log
+  // « labels » les inclut (daemon.json ou docker-compose.prod.yml du projet).
+  // À lire avant stage.docker, qui remplace la ligne par le message seul.
+  stage.json {
+    expressions = {
+      compose_project = "attrs.\"com.docker.compose.project\"",
+      compose_service = "attrs.\"com.docker.compose.service\"",
+    }
+  }
+
+  // Tenant Loki = nom du projet Compose, ou « sans-projet » (visible des
+  // seuls administrateurs) si le conteneur n'expose pas ce label.
+  stage.template {
+    source   = "tenant"
+    template = "{{ if .compose_project }}{{ regexReplaceAll \"[^a-zA-Z0-9_.-]\" .compose_project \"_\" }}{{ else }}sans-projet{{ end }}"
+  }
+
+  stage.tenant {
+    source = "tenant"
+  }
+
+  stage.labels {
+    values = {
+      compose_project = "",
+      compose_service = "",
+    }
+  }
+
+  // Décode l'enveloppe json-file de Docker (stdout/stderr + horodatage).
+  stage.docker {}
+
+  forward_to = [loki.write.local.receiver]
+}
+
+loki.write "local" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+    // Tenant par défaut si aucun n'a été posé par loki.process
+    tenant_id = "sans-projet"
+  }
+}

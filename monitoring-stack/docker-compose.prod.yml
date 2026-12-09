@@ -1,0 +1,39 @@
+# Surcharge de production (cible FNCCR, derrière nginx-proxy) :
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+#
+# Seul Grafana est accessible depuis le web : lui seul rejoint lb_web et
+# reçoit VIRTUAL_HOST. Loki et Alloy restent sur le réseau interne.
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+    # Ajoute le projet et le service Compose à chaque ligne de log (champ
+    # « attrs ») : Alloy en déduit le tenant Loki. Voir README, « Collecte ».
+    labels: "com.docker.compose.project,com.docker.compose.service"
+
+services:
+  loki:
+    logging: *logging
+
+  alloy:
+    logging: *logging
+
+  grafana:
+    environment:
+      # OBLIGATOIRE : nom d'hôte public, dans le .env. Vide, nginx-proxy ne
+      # routerait rien et aucun certificat ne serait demandé : refus de démarrer.
+      - "VIRTUAL_HOST=${VIRTUAL_HOST:?nom d'hote public obligatoire (voir .env.example)}"
+      # Port d'écoute de Grafana dans le conteneur (GF_SERVER_HTTP_PORT)
+      - VIRTUAL_PORT=8000
+      - LETSENCRYPT_HOST=${VIRTUAL_HOST}
+      - GF_SERVER_ROOT_URL=https://${VIRTUAL_HOST}/
+      - GF_SECURITY_COOKIE_SECURE=true
+    logging: *logging
+    networks:
+      - lb_web
+
+networks:
+  lb_web:
+    external: true

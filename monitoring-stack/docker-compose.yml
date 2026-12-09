@@ -1,0 +1,116 @@
+# Configuration de base. En production (derrière nginx-proxy), toujours
+# l'utiliser avec la surcharge docker-compose.prod.yml :
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+# (ou COMPOSE_FILE dans le .env, voir .env.example).
+name: monitoring
+
+services:
+  loki:
+    image: ${LOKI_IMAGE:-grafana/loki:3.6.2}
+    command: ["-config.file=/etc/loki/config.yaml"]
+    restart: unless-stopped
+    volumes:
+      - ./loki/config.yaml:/etc/loki/config.yaml:ro
+      - loki_data:/loki
+    networks:
+      - monitoring_internal
+    # Loki n'est publié ni sur l'hôte ni sur le reverse proxy : l'isolation
+    # entre périmètres repose sur l'en-tête X-Scope-OrgID posé par Grafana.
+
+  alloy:
+    image: ${ALLOY_IMAGE:-grafana/alloy:v1.12.2}
+    command:
+      - run
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --storage.path=/var/lib/alloy/data
+      - /etc/alloy/config.alloy
+    restart: unless-stopped
+    user: "0:0"
+    volumes:
+      - ./alloy/config.alloy:/etc/alloy/config.alloy:ro
+      # Lecture seule des logs json-file de Docker. Aucun socket Docker monté.
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - alloy_data:/var/lib/alloy/data
+    networks:
+      - monitoring_internal
+    depends_on:
+      loki:
+        condition: service_started
+
+  grafana:
+    image: ${GRAFANA_IMAGE:-grafana/grafana:12.3.1}
+    restart: unless-stopped
+    volumes:
+      - grafana_data:/var/lib/grafana
+    networks:
+      - monitoring_internal
+      # Accès sortant vers Keycloak (échange du code OIDC)
+      - grafana_sortie
+    depends_on:
+      loki:
+        condition: service_started
+    environment:
+      # Port 8000 : contrat commun aux services exposés via nginx-proxy (VIRTUAL_PORT)
+      GF_SERVER_HTTP_PORT: "8000"
+      GF_SERVER_ROOT_URL: ${GRAFANA_ROOT_URL:-http://localhost:8000/}
+      GF_SERVER_SERVE_FROM_SUB_PATH: "false"
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Definir GRAFANA_ADMIN_PASSWORD dans le .env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      # SSO Keycloak (OIDC)
+      GF_AUTH_GENERIC_OAUTH_ENABLED: "true"
+      GF_AUTH_GENERIC_OAUTH_NAME: Keycloak
+      GF_AUTH_GENERIC_OAUTH_ALLOW_SIGN_UP: "true"
+      GF_AUTH_GENERIC_OAUTH_CLIENT_ID: ${KEYCLOAK_CLIENT_ID:-grafana}
+      GF_AUTH_GENERIC_OAUTH_CLIENT_SECRET: ${KEYCLOAK_CLIENT_SECRET:?Definir KEYCLOAK_CLIENT_SECRET dans le .env}
+      GF_AUTH_GENERIC_OAUTH_SCOPES: openid profile email
+      GF_AUTH_GENERIC_OAUTH_USE_PKCE: "true"
+      GF_AUTH_GENERIC_OAUTH_AUTH_URL: ${KEYCLOAK_AUTH_URL:?Definir KEYCLOAK_AUTH_URL dans le .env}
+      GF_AUTH_GENERIC_OAUTH_TOKEN_URL: ${KEYCLOAK_TOKEN_URL:?Definir KEYCLOAK_TOKEN_URL dans le .env}
+      GF_AUTH_GENERIC_OAUTH_API_URL: ${KEYCLOAK_USERINFO_URL:?Definir KEYCLOAK_USERINFO_URL dans le .env}
+      GF_AUTH_GENERIC_OAUTH_EMAIL_ATTRIBUTE_PATH: email
+      GF_AUTH_GENERIC_OAUTH_LOGIN_ATTRIBUTE_PATH: preferred_username
+      GF_AUTH_GENERIC_OAUTH_NAME_ATTRIBUTE_PATH: name
+      # Groupes Keycloak (claim « groups ») -> organisations Grafana.
+      # Une organisation par périmètre, avec sa propre datasource Loki limitée
+      # à ses tenants : voir grafana/perimetres.conf et le README.
+      # Pas de role_attribute_path : les rôles viennent uniquement de
+      # org_mapping. Un utilisateur sans groupe mappé est refusé (strict).
+      GF_AUTH_GENERIC_OAUTH_ORG_ATTRIBUTE_PATH: groups
+      GF_AUTH_GENERIC_OAUTH_ORG_MAPPING: ${GRAFANA_ORG_MAPPING:?Definir GRAFANA_ORG_MAPPING dans le .env (voir grafana/perimetres.conf)}
+      GF_AUTH_GENERIC_OAUTH_ROLE_ATTRIBUTE_STRICT: "true"
+      GF_AUTH_GENERIC_OAUTH_SKIP_ORG_ROLE_SYNC: "false"
+      GF_AUTH_GENERIC_OAUTH_ALLOW_ASSIGN_GRAFANA_ADMIN: "false"
+      # Formulaire local conservé pour le compte administrateur de secours
+      GF_AUTH_DISABLE_LOGIN_FORM: "false"
+
+  # Outil ponctuel : crée les organisations Grafana et leurs datasources Loki
+  # à partir de grafana/perimetres.conf. Ne démarre pas avec « up » :
+  #   docker compose run --rm grafana-init && docker compose restart grafana
+  grafana-init:
+    image: ${GRAFANA_INIT_IMAGE:-curlimages/curl:8.17.0}
+    profiles: ["outils"]
+    entrypoint: ["/bin/sh", "/scripts/initialiser-grafana.sh"]
+    restart: "no"
+    volumes:
+      - ./grafana/perimetres.conf:/config/perimetres.conf:ro
+      - ./scripts/initialiser-grafana.sh:/scripts/initialiser-grafana.sh:ro
+    environment:
+      GRAFANA_URL: http://grafana:8000
+      GRAFANA_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GRAFANA_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Definir GRAFANA_ADMIN_PASSWORD dans le .env}
+      GRAFANA_ORG_MAPPING: ${GRAFANA_ORG_MAPPING:?Definir GRAFANA_ORG_MAPPING dans le .env}
+      PERIMETRES_CONF: /config/perimetres.conf
+    networks:
+      - monitoring_internal
+
+networks:
+  monitoring_internal:
+    internal: true
+  grafana_sortie:
+
+volumes:
+  loki_data:
+  alloy_data:
+  grafana_data:
