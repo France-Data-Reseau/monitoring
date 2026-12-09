@@ -1,0 +1,123 @@
+{
+  "name": "Gestion des erreurs - notification Email et Teams",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "5d0c3c2e-8f6b-4c1a-9a51-0e1f6c2b7a01",
+      "name": "Erreur d'un workflow",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "notesInFlow": true,
+      "notes": "Se déclenche quand un workflow ayant ce flow comme « Error workflow » échoue en exécution automatique."
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const config = {\n  // Adresses séparées par des virgules\n  destinatairesEmail: 'A_RENSEIGNER@example.invalid',\n  expediteurEmail: 'n8n@example.invalid',\n  // URL du webhook Teams (Workflows > « Publier dans un canal lorsqu'une requête webhook est reçue »)\n  teamsWebhookUrl: 'A_RENSEIGNER',\n  prefixeObjet: '[n8n]',\n};\n\nconst escapeHtml = (valeur) => String(valeur ?? '')\n  .replace(/&/g, '&amp;')\n  .replace(/</g, '&lt;')\n  .replace(/>/g, '&gt;')\n  .replace(/\"/g, '&quot;')\n  .replace(/'/g, '&#39;');\n\nconst donnees = $input.first().json;\nconst execution = donnees.execution ?? {};\nconst trigger = donnees.trigger ?? {};\nconst erreurTrigger = trigger.error ?? {};\nconst estErreurDeclenchement = !donnees.execution && !!donnees.trigger;\n\nconst nomWorkflow = donnees.workflow?.name || 'Workflow inconnu';\nconst idWorkflow = donnees.workflow?.id || '';\nconst message = execution.error?.message\n  || erreurTrigger.message\n  || erreurTrigger.cause?.message\n  || 'Erreur non détaillée';\nconst noeud = execution.lastNodeExecuted\n  || execution.error?.node?.name\n  || erreurTrigger.node?.name\n  || 'Inconnu';\nconst lienExecution = execution.url || '';\nconst mode = execution.mode || trigger.mode || 'inconnu';\nconst relance = execution.retryOf ? `Oui (relance de l'exécution ${execution.retryOf})` : 'Non';\nconst horodatage = new Date(erreurTrigger.timestamp || Date.now())\n  .toLocaleString('fr-FR', { timeZone: 'Europe/Paris' });\nconst pile = String(execution.error?.stack || erreurTrigger.cause?.stack || '').slice(0, 3000);\nconst typeErreur = estErreurDeclenchement ? 'Erreur au déclenchement' : \"Échec d'exécution\";\n\nconst objet = `${config.prefixeObjet} ${typeErreur} : ${nomWorkflow}`;\n\nconst lignes = [\n  ['Workflow', `${nomWorkflow}${idWorkflow ? ` (id ${idWorkflow})` : ''}`],\n  ['Type', typeErreur],\n  ['Nœud en erreur', noeud],\n  ['Message', message],\n  ['Mode', mode],\n  ['Relance', relance],\n  ['Date', horodatage],\n];\n\nconst texte = [\n  ...lignes.map(([cle, valeur]) => `${cle} : ${valeur}`),\n  lienExecution ? `Exécution : ${lienExecution}` : 'Exécution : lien indisponible',\n  pile ? `\\nPile d'appels :\\n${pile}` : '',\n].join('\\n');\n\nconst html = `<h2 style=\"color:#ce0500\">${escapeHtml(objet)}</h2>\n<table cellpadding=\"6\" style=\"border-collapse:collapse\">\n${lignes.map(([cle, valeur]) => `<tr><th align=\"left\" style=\"border:1px solid #ddd\">${escapeHtml(cle)}</th><td style=\"border:1px solid #ddd\">${escapeHtml(valeur)}</td></tr>`).join('\\n')}\n</table>\n${lienExecution ? `<p><a href=\"${escapeHtml(lienExecution)}\">Ouvrir l'exécution dans n8n</a></p>` : '<p>Lien vers l\\'exécution indisponible.</p>'}\n${pile ? `<details><summary>Pile d'appels</summary><pre>${escapeHtml(pile)}</pre></details>` : ''}`;\n\nconst carteTeams = {\n  type: 'AdaptiveCard',\n  $schema: 'http://adaptivecards.io/schemas/adaptive-card.json',\n  version: '1.4',\n  msteams: { width: 'Full' },\n  body: [\n    { type: 'TextBlock', text: objet, weight: 'Bolder', size: 'Medium', color: 'Attention', wrap: true },\n    { type: 'FactSet', facts: lignes.map(([title, value]) => ({ title, value: String(value) })) },\n  ],\n  actions: lienExecution\n    ? [{ type: 'Action.OpenUrl', title: \"Ouvrir l'exécution\", url: lienExecution }]\n    : [],\n};\n\nreturn [{\n  json: {\n    objet,\n    texte,\n    html,\n    destinatairesEmail: config.destinatairesEmail,\n    expediteurEmail: config.expediteurEmail,\n    teamsWebhookUrl: config.teamsWebhookUrl,\n    teams: {\n      type: 'message',\n      attachments: [{\n        contentType: 'application/vnd.microsoft.card.adaptive',\n        contentUrl: null,\n        content: carteTeams,\n      }],\n    },\n  },\n}];"
+      },
+      "id": "5d0c3c2e-8f6b-4c1a-9a51-0e1f6c2b7a02",
+      "name": "Configuration et message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ],
+      "notesInFlow": true,
+      "notes": "Renseigner destinataires, expéditeur et URL du webhook Teams dans l'objet config."
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $json.expediteurEmail }}",
+        "toEmail": "={{ $json.destinatairesEmail }}",
+        "subject": "={{ $json.objet }}",
+        "emailFormat": "both",
+        "text": "={{ $json.texte }}",
+        "html": "={{ $json.html }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "5d0c3c2e-8f6b-4c1a-9a51-0e1f6c2b7a03",
+      "name": "Envoyer l'email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        500,
+        -120
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput",
+      "notesInFlow": true,
+      "notes": "Sélectionner un credential SMTP après import."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.teamsWebhookUrl }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.teams) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "5d0c3c2e-8f6b-4c1a-9a51-0e1f6c2b7a04",
+      "name": "Publier dans Teams",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        500,
+        120
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput",
+      "notesInFlow": true,
+      "notes": "Webhook Teams « Workflows » (carte adaptative). Les connecteurs Office 365 historiques sont retirés."
+    }
+  ],
+  "connections": {
+    "Erreur d'un workflow": {
+      "main": [
+        [
+          {
+            "node": "Configuration et message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Configuration et message": {
+      "main": [
+        [
+          {
+            "node": "Envoyer l'email",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Publier dans Teams",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all"
+  },
+  "tags": []
+}
